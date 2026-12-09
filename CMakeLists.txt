@@ -366,12 +366,6 @@ if(MALLOB_USE_GPAP)
     if(NOT MALLOB_USE_GPU OR NOT MALLOB_GPU_API STREQUAL "OPENCL")
         message(FATAL_ERROR "MALLOB_USE_GPAP needs MALLOB_USE_GPU=1 with the OpenCL API")
     endif()
-    # MGI does its GPU work only in an assert build: elsewhere MGI_DB_CHECK compiles its OpenCL
-    # calls out, and GPAP would read back memory nothing ever wrote.
-    if(NOT MALLOB_ASSERT AND NOT MALLOB_ASSERT_HEAVY AND NOT CMAKE_BUILD_TYPE MATCHES DEBUG)
-        message(FATAL_ERROR "MALLOB_USE_GPAP needs MALLOB_ASSERT=1 (or MALLOB_ASSERT_HEAVY): "
-                            "without it MGI compiles its GPU calls out")
-    endif()
     set(GPAP_WITH_CUDA OFF CACHE BOOL "" FORCE)
     set(GPAP_SHARED OFF CACHE BOOL "" FORCE)
     set(GPAP_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)

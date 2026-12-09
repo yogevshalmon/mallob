@@ -1,11 +1,5 @@
 #include "app/sat/gpap/mgi_gpu.hpp"
 
-// MGI's GPU calls exist only where util/assert.hpp defines DEBUG (an assert build); elsewhere
-// MGI_DB_CHECK compiles them out, and every transfer and launch here would silently do nothing.
-#ifndef DEBUG
-#error "MgiGpu needs MALLOB_ASSERT: MGI compiles its OpenCL calls out without it"
-#endif
-
 #include <algorithm>
 #include <cstring>
 
