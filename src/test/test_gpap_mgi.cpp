@@ -215,7 +215,9 @@ static void testMgiKnownAnswer(mgi::DeferredAPI &api) {
 
 // The clauses of a DIMACS file. Lines starting with 'c', and an incremental instance's 'a'
 // (assumptions) lines, carry none; GPAP's own reader rejects the latter.
-static gpap_formula *formulaFromCnf(const std::string &path) {
+// `litsOut` and `lensOut`, if given, receive the clauses.
+static gpap_formula *formulaFromCnf(const std::string &path, std::vector<int32_t> *litsOut = nullptr,
+                                    std::vector<int32_t> *lensOut = nullptr) {
     FILE *in = std::fopen(path.c_str(), "r");
     CHECK(in != nullptr);
     int32_t numVars = 0, len = 0;
@@ -242,12 +244,47 @@ static gpap_formula *formulaFromCnf(const std::string &path) {
     CHECK(numVars > 0 && len == 0 && !lens.empty());
     gpap_formula *f = nullptr;
     CHECK(gpap_formula_from_clauses(numVars, lits.data(), lens.data(), (int32_t)lens.size(), &f) == GPAP_OK);
+    if (litsOut) *litsOut = lits;
+    if (lensOut) *lensOut = lens;
     return f;
+}
+
+// Vivify the formula's first 2,000 clauses of 3+ literals on both plugs under each rule: the walk
+// (window 8, the default), the walk with no shared window, and the prefix rule. The keep flags
+// and the counts must match. Returns the literals each rule removed (MGI's).
+static std::array<int64_t, 3> vivifyBoth(gpap_engine *own, gpap_engine *viaMgi, const std::vector<int32_t> &lits,
+                                         const std::vector<int32_t> &lens) {
+    std::vector<int32_t> pick;
+    std::vector<int64_t> offsets{0};
+    for (size_t c = 0, at = 0; c < lens.size() && offsets.size() <= 2000; at += lens[c], c++) {
+        if (lens[c] < 3) continue;
+        pick.insert(pick.end(), lits.begin() + at, lits.begin() + at + lens[c]);
+        offsets.push_back((int64_t)pick.size());
+    }
+    const int64_t n = (int64_t)offsets.size() - 1;
+    CHECK(n > 0);
+    gpap_vivify_options rules[3] = {};
+    rules[1].window = 1;
+    rules[2].prefix = 1;
+    std::array<int64_t, 3> removed{};
+    for (int r = 0; r < 3; r++) {
+        std::vector<int8_t> keepOwn(pick.size()), keepMgi(pick.size());
+        gpap_vivify_stats a{}, b{};
+        CHECK(gpap_vivify(own, pick.data(), offsets.data(), n, &rules[r], keepOwn.data(), &a) == GPAP_OK);
+        CHECK(gpap_vivify(viaMgi, pick.data(), offsets.data(), n, &rules[r], keepMgi.data(), &b) == GPAP_OK);
+        CHECK(keepOwn == keepMgi);
+        CHECK(a.clauses == n && a.walked == n && a.stop == GPAP_PROBE_COMPLETE && a.tests > 0);
+        CHECK(a.clauses == b.clauses && a.walked == b.walked && a.tests == b.tests && a.removed == b.removed &&
+              a.shortened == b.shortened && a.stop == b.stop);
+        removed[r] = b.removed;
+    }
+    return removed;
 }
 
 static void testMgiMatchesOwnPlug(mgi::DeferredAPI &api, const std::string &cnf, int maxWidth, gpap_mode mode) {
     setenv("GPAP_BACKEND", "opencl", 1);
-    gpap_formula *f = formulaFromCnf(cnf);
+    std::vector<int32_t> lits, lens;
+    gpap_formula *f = formulaFromCnf(cnf, &lits, &lens);
     gpap_engine *own = nullptr, *viaMgi = nullptr;
     CHECK(gpap_engine_create(f, nullptr, &own) == GPAP_OK);
     std::unique_ptr<MgiGpu> g;
@@ -258,6 +295,9 @@ static void testMgiMatchesOwnPlug(mgi::DeferredAPI &api, const std::string &cnf,
     CHECK(gpap_engine_mode(own) == mode && gpap_engine_mode(viaMgi) == mode);
     LOG(V2_INFO, "%s width<=%d: %zu units, %zu pairs, unsat=%d: identical\n", cnf.c_str(), maxWidth,
         b.units.size(), b.pairs.size(), (int)b.unsat);
+    const std::array<int64_t, 3> removed = vivifyBoth(own, viaMgi, lits, lens);
+    LOG(V2_INFO, "%s vivify: literals removed walk=%lld window1=%lld prefix=%lld: identical\n", cnf.c_str(),
+        (long long)removed[0], (long long)removed[1], (long long)removed[2]);
     gpap_engine_free(own);
     gpap_engine_free(viaMgi);
     gpap_formula_free(f);
