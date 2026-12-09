@@ -124,24 +124,29 @@ static void testMgiGpuBasics(mgi::DeferredAPI &api) {
     std::unique_ptr<MgiGpu> missing;
     CHECK(MgiGpu::open(api, kMem, &missing, "gpap_kernel/no_such_file.cl") == GPAP_ERR_KERNEL && !missing);
     std::unique_ptr<MgiGpu> big;
-    CHECK(MgiGpu::open(api, size_t(4) << 30, &big) == GPAP_OK && big->max_buffer_bytes() == (int64_t(1) << 30));
+    CHECK(MgiGpu::open(api, size_t(4) << 30, &big) == GPAP_OK && big->maxBufferBytes() == (int64_t(1) << 30));
     std::unique_ptr<MgiGpu> g;
     CHECK(MgiGpu::open(api, kMem, &g) == GPAP_OK && g);
     CHECK(std::string(g->backend()) == "mgi" && std::string(g->device_name()) == "MGI");
-    int64_t fr = 0, tot = 0;
-    CHECK(g->mem_info(&fr, &tot) == GPAP_OK && fr == (int64_t)kMem && tot == (int64_t)kMem);
-    CHECK(!g->free_is_measured() && g->resident_warps() == 0);
+    // The budget less what the plug holds (its bounce and null buffers), as a host's GRANT.
+    gpap::GpuMemory m;
+    const int64_t own = (int64_t)MgiGpu::kBounceBytes + 16;
+    CHECK(g->memory(&m) == GPAP_OK && m.source == gpap::GpuMemory::GRANT && m.total == (int64_t)kMem);
+    CHECK(m.free == (int64_t)kMem - own && m.max_buffer == (int64_t)kMem && m.max_pieces == 1);
+    CHECK(g->resident_warps() == 0 && g->stated_clock_hz() == 0.0);
+    CHECK(!g->has_kernel("clock") && !g->has_kernel("queue_stop.s16.w1") && g->has_kernel("queue.s16.w1"));
     CHECK(g->has_kernel("fill_i8") && g->has_kernel("fixpoint.s16.w1") && !g->has_kernel("no_such_kernel"));
     GpuMem unused = 0;
     CHECK(g->adopt(0x1000, &unused) == GPAP_ERR_ARG);
-    // A buffer past max_buffer_bytes() is refused with a message: MGI would abort the process.
-    CHECK(g->alloc(size_t(g->max_buffer_bytes()) + 1, &unused) == GPAP_ERR_MEMORY && unused == 0);
+    // A buffer past maxBufferBytes() is refused with a message: MGI would abort the process.
+    CHECK(g->alloc(size_t(g->maxBufferBytes()) + 1, &unused) == GPAP_ERR_MEMORY && unused == 0);
     CHECK(std::string(gpap_last_error()).find("past the MGI plug's") != std::string::npos);
 
     std::vector<int8_t> a(1024);
     for (size_t i = 0; i < a.size(); i++) a[i] = int8_t(i * 7);
     GpuMem A = 0, B = 0;
     CHECK(g->alloc(1024, &A) == GPAP_OK && g->alloc(1024, &B) == GPAP_OK);
+    CHECK(g->memory(&m) == GPAP_OK && m.free == (int64_t)kMem - own - 2048);   // the grant shrinks
     CHECK(g->upload(A, a.data(), a.size()) == GPAP_OK);
     CHECK(down(*g, A, 0, 1024) == a);
     CHECK(down(*g, A, 100, 100) == std::vector<int8_t>(a.begin() + 100, a.begin() + 200));
@@ -186,8 +191,12 @@ static void testMgiGpuBasics(mgi::DeferredAPI &api) {
     CHECK(g->download(&sum, O, 0, 4) == GPAP_OK && sum == 180);   // 295 - (5 * 21 + 0+1+2+3+4)
     CHECK(g->run("sum_i8_to", 1, 1, {buf(S), i32(100), buf(O)}) == GPAP_OK);
     CHECK(g->download(&sum, O, 0, 4) == GPAP_OK && sum == 295);   // 14 * 21 + 0 + 1
-    for (GpuMem m : {A, B, X, S, O}) g->free(m);
-    for (GpuMem m : fills) g->free(m);
+    CHECK(g->memory(&m) == GPAP_OK);
+    const int64_t grantBefore = m.free;
+    for (GpuMem b : {A, B, X, S, O}) g->free(b);
+    for (GpuMem b : fills) g->free(b);
+    // and grows back by what was freed (O's 4 bytes were allocated as MgiGpu's 16-byte minimum)
+    CHECK(g->memory(&m) == GPAP_OK && m.free - grantBefore == int64_t(2048 + n + 100 + 16 + 10 * 64));
     LOG(V2_INFO, "testMgiGpuBasics: ok\n");
 }
 

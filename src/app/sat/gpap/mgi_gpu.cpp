@@ -53,7 +53,8 @@ gpap_status MgiGpu::open(mgi::DeferredAPI &api, size_t memBytes, std::unique_ptr
 
 MgiGpu::MgiGpu(mgi::DeferredAPI &api, size_t memBytes, mgi::Kernel kernel, mgi::Memory bounce,
                mgi::Memory nullBuffer)
-    : api_(api), memBytes_(memBytes), kernel_(kernel), bounce_(bounce), null_(nullBuffer) {}
+    : api_(api), memBytes_(memBytes), kernel_(kernel), bounce_(bounce), null_(nullBuffer),
+      held_((int64_t)kBounceBytes + 16) {}
 
 MgiGpu::~MgiGpu() {
     sync();
@@ -63,24 +64,30 @@ MgiGpu::~MgiGpu() {
     api_.freeObj(null_);
 }
 
-gpap_status MgiGpu::mem_info(int64_t *freeBytes, int64_t *totalBytes) {
-    *freeBytes = (int64_t)memBytes_;   // MGI cannot measure memory: the budget is all there is
-    *totalBytes = (int64_t)memBytes_;
+gpap_status MgiGpu::memory(gpap::GpuMemory *out) {
+    // MGI cannot measure memory: the budget is all there is. GPAP sizes its batches by the GRANT,
+    // what this plug does not hold yet, and keeps no margin under it.
+    *out = gpap::GpuMemory{};
+    out->total = (int64_t)memBytes_;
+    out->free = std::max<int64_t>((int64_t)memBytes_ - held_, 0);
+    out->source = gpap::GpuMemory::GRANT;
+    out->max_buffer = maxBufferBytes();
+    out->max_pieces = 1;   // a row buffer stays one buffer: bcp.cl is compiled for one piece
     return GPAP_OK;
 }
 
-int64_t MgiGpu::max_buffer_bytes() const {
+int64_t MgiGpu::maxBufferBytes() const {
     // MGI aborts on a failed allocation, so stay inside what an OpenCL GPU allows in one buffer:
     // OpenCL guarantees a quarter of the device's memory, so 1 GiB on any GPU with 4 GiB or more.
     return std::min((int64_t)memBytes_, kMaxBufferBytes);
 }
 
 gpap_status MgiGpu::alloc(size_t bytes, gpap::GpuMem *out) {
-    // GPAP bounds its per-row buffers by max_buffer_bytes() but not the formula's; MGI aborts the
-    // process on a failed allocation, so refuse here instead.
-    if ((int64_t)bytes > max_buffer_bytes()) {
+    // GPAP keeps its buffers under memory()'s max_buffer and its grant, but MGI aborts the
+    // process on a failed allocation, so refuse anything past them here as well.
+    if ((int64_t)bytes > maxBufferBytes()) {
         gpap::set_error("MGI: a buffer of %zu bytes is past the MGI plug's %lld-byte limit", bytes,
-                        (long long)max_buffer_bytes());
+                        (long long)maxBufferBytes());
         return GPAP_ERR_MEMORY;
     }
     const size_t size = std::max<size_t>(bytes, 16);   // MGI asserts on a zero-size buffer
@@ -92,12 +99,17 @@ gpap_status MgiGpu::alloc(size_t bytes, gpap::GpuMem *out) {
     }
     *out = (gpap::GpuMem)memories[0].internal;
     sizes_[*out] = size;
+    held_ += (int64_t)size;
     return GPAP_OK;
 }
 
 void MgiGpu::free(gpap::GpuMem m) {
     if (!m) return;
-    sizes_.erase(m);
+    const auto it = sizes_.find(m);
+    if (it != sizes_.end()) {
+        held_ -= (int64_t)it->second;
+        sizes_.erase(it);
+    }
     api_.freeObj(asMemory(m));   // a queued launch keeps its own reference (OpenCL)
 }
 
@@ -155,9 +167,9 @@ gpap_status MgiGpu::adopt(uintptr_t, gpap::GpuMem *) {
     return GPAP_ERR_ARG;
 }
 
+// MGI compiles bcp.cl as it is: one piece and no clock, so the kernels that read a clock are absent.
 bool MgiGpu::has_kernel(const char *key) const {
-    const gpap::opencl::Spec *spec = gpap::opencl::find_spec(key);
-    return spec && gpap::opencl::fits(*spec, kMaxGroup);
+    return gpap::opencl::kernel_available(key, kMaxGroup);
 }
 
 gpap_status MgiGpu::paramBlock(const std::string &key, const std::vector<int64_t> &values,
@@ -210,7 +222,8 @@ gpap_status MgiGpu::run(const char *key, int64_t n0, int64_t n1,
         return GPAP_ERR_KERNEL;
     }
 
-    // Argument 0, the parameter block, then the buffers in order (gpap/opencl_launch.hpp).
+    // Argument 0, the parameter block, then the buffers in order (gpap/opencl_launch.hpp). Every
+    // row buffer is one buffer here, so it is one argument, and param_block marks it so.
     gpap::GpuMem prm = 0;
     gpap_status st = paramBlock(key, gpap::opencl::param_block(*spec, n0, n1, args), &prm);
     if (st != GPAP_OK) return st;

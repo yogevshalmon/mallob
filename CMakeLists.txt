@@ -369,12 +369,12 @@ if(MALLOB_USE_GPAP)
     set(GPAP_WITH_CUDA OFF CACHE BOOL "" FORCE)
     set(GPAP_SHARED OFF CACHE BOOL "" FORCE)
     set(GPAP_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    # GPAP's mallob-mgi branch, pinned by commit until it is merged into GPAP's main (main lacks
-    # GPAP_WITH_CUDA and the host-plug API). To build against a local GPAP checkout instead, pass
-    # -DFETCHCONTENT_SOURCE_DIR_GPAP=<checkout>.
+    # GPAP's mallob-mgi-main branch (GPAP's main plus GPAP_WITH_CUDA and the host-plug API), pinned
+    # by commit (tag mallob-mgi-main-initial) until it is merged into GPAP's main. To build against a
+    # local GPAP checkout instead, pass -DFETCHCONTENT_SOURCE_DIR_GPAP=<checkout>.
     FetchContent_Declare(gpap
         GIT_REPOSITORY https://github.com/yogevshalmon/gpap
-        GIT_TAG        eb641cce7b3f6792a6d0552930782dab647b1f3e
+        GIT_TAG        9d5d0471f845a88ab157fe278810b2ba8a47a01c
         SOURCE_SUBDIR  cpp)
     FetchContent_MakeAvailable(gpap)
     # MGI's loader reads kernels from <dispatch path>/<file> at run time.

@@ -29,7 +29,8 @@ public:
     static constexpr int64_t kMaxBufferBytes = int64_t(1) << 30;
 
     // Loads `kernelFile` (a path relative to MALLOB_SUBPROC_DISPATCH_PATH) and allocates the bounce
-    // buffer and the null buffer. `memBytes` is the memory budget mem_info reports.
+    // buffer and the null buffer. `memBytes` is the plug's memory budget: memory() grants GPAP what
+    // of it this plug does not hold yet, the bounce buffer included.
     // On failure *out stays empty: GPAP_ERR_KERNEL if the kernels do not load.
     static gpap_status open(mgi::DeferredAPI &api, size_t memBytes, std::unique_ptr<MgiGpu> *out,
                             const std::string &kernelFile = "gpap_kernel/bcp.cl");
@@ -38,9 +39,9 @@ public:
     const char *backend() const override { return "mgi"; }
     const char *device_name() const override { return "MGI"; }
     gpap_status make_current() override { return GPAP_OK; }
-    gpap_status mem_info(int64_t *freeBytes, int64_t *totalBytes) override;
-    bool free_is_measured() const override { return false; }
-    int64_t max_buffer_bytes() const override;
+    gpap_status memory(gpap::GpuMemory *out) override;
+    // The largest buffer alloc() takes: the budget, and at most kMaxBufferBytes.
+    int64_t maxBufferBytes() const;
 
     gpap_status alloc(size_t bytes, gpap::GpuMem *out) override;
     void free(gpap::GpuMem m) override;
@@ -79,5 +80,6 @@ private:
     mgi::Task last_;             // the last launch, if any
     std::vector<gpap::GpuMem> views_;                  // offset views, freed at the next sync()
     std::unordered_map<gpap::GpuMem, size_t> sizes_;   // bytes of every buffer alloc() made
+    int64_t held_ = 0;           // bytes this plug holds: the bounce and null buffers, and sizes_
     std::unordered_map<std::string, std::vector<ParamBlock>> params_;   // per kernel, oldest first
 };
