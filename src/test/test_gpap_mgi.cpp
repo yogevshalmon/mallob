@@ -281,14 +281,18 @@ static std::array<int64_t, 3> vivifyBoth(gpap_engine *own, gpap_engine *viaMgi, 
     return removed;
 }
 
+// Both engines get 1 GiB: MGI's as its plug's grant, GPAP's own plug as a memory limit on device 0
+// (a limit does not apply to an engine on a host's plug).
 static void testMgiMatchesOwnPlug(mgi::DeferredAPI &api, const std::string &cnf, int maxWidth, gpap_mode mode) {
     setenv("GPAP_BACKEND", "opencl", 1);
+    const size_t kMem = size_t(1) << 30;
+    CHECK(gpap_set_mem_limit(0, "1G") == GPAP_OK && gpap_mem_limit(0) == (int64_t)kMem);
     std::vector<int32_t> lits, lens;
     gpap_formula *f = formulaFromCnf(cnf, &lits, &lens);
     gpap_engine *own = nullptr, *viaMgi = nullptr;
     CHECK(gpap_engine_create(f, nullptr, &own) == GPAP_OK);
     std::unique_ptr<MgiGpu> g;
-    CHECK(MgiGpu::open(api, size_t(1) << 30, &g) == GPAP_OK);
+    CHECK(MgiGpu::open(api, kMem, &g) == GPAP_OK);
     CHECK(gpap::engine_create_on(f, nullptr, std::move(g), &viaMgi) == GPAP_OK);
     const Mined a = mine(own, maxWidth), b = mine(viaMgi, maxWidth);
     CHECK(a == b);
@@ -301,6 +305,7 @@ static void testMgiMatchesOwnPlug(mgi::DeferredAPI &api, const std::string &cnf,
     gpap_engine_free(own);
     gpap_engine_free(viaMgi);
     gpap_formula_free(f);
+    CHECK(gpap_set_mem_limit(0, nullptr) == GPAP_OK);   // back to $GPAP_MEM_LIMIT, or none
 }
 
 // A probe sweep: the first `maxTuples` k-subsets of the free literals, `batch` per launch. Its
